@@ -358,8 +358,9 @@ Two shapes, both jobs:
   record, idle behaviour and command names may differ. A device PUT and
   its plan preview allow command removal: omitted commands are deleted,
   their references are cascaded by the hub and display order is rewritten.
-  Input writes append entries; removal and reordering of existing input
-  entries are not applied, even if the job succeeds.
+  Input writes append entries and rename them; removal, reordering and
+  another command for an existing entry are not applied, even if the job
+  succeeds.
 
 `If-Match` compares the cached configuration revision. Sync-based row edits
 and intents also re-read the target before writing, but compare only

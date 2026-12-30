@@ -255,6 +255,31 @@ def test_created_activity_referencing_a_created_device_resolves_its_input() -> N
     assert binding.payload["device_id"] == 1  # provisional physical id, not the placeholder
 
 
+def test_an_input_renamed_in_place_is_planned_and_one_moved_or_removed_is_noted() -> None:
+    base = _bundle()
+    base["devices"].append(_device(12, "Receiver", {1: "HDMI 1", 2: "HDMI 2", 3: "Tuner"}, inputs={1: 1, 2: 2}))
+    left = "device 12: its input list is left as it is: moving, removing or giving an input another command would re-point the activities that select it"
+
+    def planned(change) -> tuple[dict, tuple[str, ...]]:
+        desired = copy.deepcopy(base)
+        change(desired["devices"][-1]["input_record"]["entries"])
+        plan = build(base, desired)
+        [item] = plan.items
+        assert [step.kind for step in item.steps] == ["inputs_write"]
+        return item.steps[0].payload, plan.notes
+
+    payload, notes = planned(lambda rows: rows[1].update(name="Console"))
+    assert payload["renames"] == [{"position": 2, "command_id": 2, "name": "Console"}]
+    assert left not in notes
+
+    payload, notes = planned(lambda rows: rows.append({"command_id": 3, "input_index": 3, "name": "Tuner"}))
+    assert "renames" not in payload and left not in notes
+
+    for change in (list.reverse, list.pop):
+        payload, notes = planned(change)
+        assert "renames" not in payload and left in notes
+
+
 def test_removed_activity_and_device_after_edits_before_orders() -> None:
     base = _bundle()
     desired = copy.deepcopy(base)

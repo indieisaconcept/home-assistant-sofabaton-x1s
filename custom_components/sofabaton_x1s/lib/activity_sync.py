@@ -323,6 +323,52 @@ def _input_entries(device: Mapping[str, Any]) -> Any:
     return record.get("entries")
 
 
+@dataclass(frozen=True)
+class InputListEdit:
+    """What an edit does to a device's input list (:func:`input_list_edit`)."""
+
+    #: Rows given a new name, each ``{"position", "command_id", "name"}``
+    #: (position 1-based).
+    renames: tuple[dict[str, Any], ...] = ()
+    #: A position the base list had selects another command, or none.
+    #: Activities select an input by its position, so none of the edit is
+    #: written.
+    repositions: bool = False
+
+
+def input_list_edit(base_entries: Any, edit_entries: Any) -> InputListEdit:
+    """Tell apart what an edited input list changes.
+
+    The executor sees only the edited list and the hub's: it can't know
+    whether a differing name is an edit or an editor's stale copy. Here
+    both sides of the edit are known. Rows past the end of the base list
+    are appended and need no entry in ``renames``.
+    """
+
+    base = [row for row in base_entries or [] if isinstance(row, Mapping)]
+    edit = [row for row in edit_entries or [] if isinstance(row, Mapping)]
+    if len(edit) < len(base):
+        return InputListEdit(repositions=True)
+    renames: list[dict[str, Any]] = []
+    for position, (was, now) in enumerate(zip(base, edit, strict=False), start=1):
+        command_id = _int(was.get("command_id"))
+        if _int(now.get("command_id")) != command_id:
+            return InputListEdit(repositions=True)
+        was_name = str(was.get("name") or "").strip()
+        name = str(now.get("name") or "").strip() or was_name
+        if name != was_name:
+            renames.append({"position": position, "command_id": command_id, "name": name})
+    return InputListEdit(renames=tuple(renames))
+
+
+def _inputs_write_payload(device_id: int, base_entries: Any, edit_entries: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {"device_id": device_id, "entries": list(edit_entries)}
+    renames = input_list_edit(base_entries, edit_entries).renames
+    if renames:
+        payload["renames"] = [dict(rename) for rename in renames]
+    return payload
+
+
 # ── Plan builder ───────────────────────────────────────────────────────
 
 
@@ -460,7 +506,7 @@ def build_device_sync_plan(
                 kind="inputs_write",
                 label=f"Updating inputs on device {device_id}…",
                 target_device_id=device_id,
-                payload={"device_id": device_id, "entries": list(edit_inputs)},
+                payload=_inputs_write_payload(device_id, base_inputs, edit_inputs),
             )
         )
 
@@ -834,7 +880,7 @@ def _plan_device_side(
                     kind="inputs_write",
                     label=f"Updating inputs on device {dev_id}…",
                     target_device_id=dev_id,
-                    payload={"device_id": dev_id, "entries": list(edit_inputs)},
+                    payload=_inputs_write_payload(dev_id, base_inputs, edit_inputs),
                 )
             )
         # Idle behaviour (device-global). Ordered late (after favorites).

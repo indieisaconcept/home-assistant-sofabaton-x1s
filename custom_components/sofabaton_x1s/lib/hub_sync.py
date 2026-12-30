@@ -49,6 +49,7 @@ from .activity_sync import (
     SyncStep,
     build_activity_sync_plan,
     build_device_sync_plan,
+    input_list_edit,
 )
 from .bundle_validation import _validate_name
 from .device_class_profiles import supported_create_classes
@@ -965,6 +966,15 @@ def _notes_for(
                                                and restore_data["decoded"].get("edited"))
             ):
                 notes.append(f"device {shown}: the payload of command {cid} will be overwritten")
+        old_inputs, new_inputs = (
+            ((_by_id(doc, "device").get(physical_id) or {}).get("input_record") or {}).get("entries")
+            for doc in (before, after)
+        )
+        if new_inputs is not None and input_list_edit(old_inputs, new_inputs).repositions:
+            notes.append(
+                f"device {shown}: its input list is left as it is: moving, removing "
+                "or giving an input another command would re-point the activities that select it"
+            )
         return
     old_row = _by_id(before, "activity").get(physical_id) or {}
     new_row = _by_id(after, "activity").get(physical_id) or {}

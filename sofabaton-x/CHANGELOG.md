@@ -11,6 +11,15 @@ Preserve previous entries. Tags trigger PyPI publication, not GitHub Releases. -
 
 ## Unreleased
 
+### Fixed
+
+- An edit that renames a device's input is written. It was a no-op that reported success.
+
+### Changed
+
+- A hub sync plan notes an edit that moves or removes an input, or gives
+  it another command, which is still not written: activities select an input by its position.
+
 ## 0.2.9 (2026-12-18)
 
 Adds the Harmony backup import and the hub model gate, and fixes backups

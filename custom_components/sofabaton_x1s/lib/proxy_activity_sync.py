@@ -43,6 +43,7 @@ from .device_create import (
 from .commands import build_descriptive_ir_blob_body, split_play_blob_tail
 from .devices import build_device_create_payload, parse_device_record, patch_record_appearance
 from .hub_versions import HUB_VERSION_X1S, HUB_VERSION_X2
+from .inputs import parse_inputs_burst
 from .macros import MacroKeyEntry, build_macro_save_payload
 from .protocol_const import (
     DEVICE_CLASS_CODE_WIFI_IP,
@@ -1178,7 +1179,7 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         return None
 
     def _sync_step_inputs_write(self, payload: Mapping[str, Any]) -> bool:
-        """Append the editor's new input entries to a device's inputs page.
+        """Write the editor's input edits to a device's inputs page.
 
         "Set input" in an activity's power-on sequence may pick a command
         the device does not list as an input yet; the editor then appends
@@ -1191,15 +1192,20 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
            record write a rename uses;
         2. the hub's own record is read and the new entries are appended to
            it, so the control-key and favorite rows and every existing
-           entry are written back as the hub holds them;
+           entry are written back as the hub holds them, but for the rows
+           ``renames`` names;
         3. the family-0x46 page is written and read back; the step fails
-           when the hub's record does not carry the new entries.
+           when the hub's record does not carry the edit.
 
-        Only an append is written. Activities address an input by its
-        position in this list, so a removal or a reorder here would
-        silently re-point the other activities' input steps; those edits
-        (a deleted command's entry stays on the page) remain the documented
-        limitation and are a logged no-op.
+        An entry that merely differs from the hub's is not an edit (the
+        editor's copy may be older): only the planner, which has both sides
+        of the edit, says what changed (``activity_sync.input_list_edit``).
+
+        Activities address an input by its position in this list, so a
+        removal or a reorder here would silently re-point the other
+        activities' input steps; those edits (a deleted command's entry
+        stays on the page) remain the documented limitation and are a
+        logged no-op.
         """
 
         dev_lo = int(payload.get("device_id") or 0) & 0xFF
@@ -1209,6 +1215,11 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         # the entry's opaque ordinal byte (issue #340).
         desired = [dict(row) for row in payload.get("entries") or [] if isinstance(row, Mapping)]
         desired_ids = [int(row.get("command_id") or 0) & 0xFF for row in desired]
+        renames = {
+            int(row.get("position") or 0): row
+            for row in payload.get("renames") or []
+            if isinstance(row, Mapping)
+        }
 
         device = self.state.entities("device").get(dev_lo)
         raw = device.get("raw_body") if isinstance(device, dict) else None
@@ -1236,6 +1247,20 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         live_entries = [dict(row) for row in (live or {}).get("entries") or [] if isinstance(row, Mapping)]
         live_ids = [int(row.get("command_id") or 0) & 0xFF for row in live_entries]
 
+        for position, rename in renames.items():
+            command_id = int(rename.get("command_id") or 0) & 0xFF
+            if (
+                desired_ids[: len(live_ids)] != live_ids
+                or not 0 < position <= len(live_ids)
+                or live_ids[position - 1] != command_id
+            ):
+                self._log.warning(
+                    "[ACTIVITY_SYNC] inputs_write: the hub's inputs %s are not the ones input %d was renamed in %s (dev=0x%02X)",
+                    live_ids, position, desired_ids, dev_lo,
+                )
+                return False
+            live_entries[position - 1]["name"] = str(rename.get("name") or "")
+
         if desired_ids[: len(live_ids)] != live_ids:
             self._log.info(
                 "[ACTIVITY_SYNC] inputs_write dev=0x%02X: not an append (hub %s, edit %s); "
@@ -1244,7 +1269,7 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
             )
             return True
         added = desired[len(live_ids):]
-        if not added:
+        if not added and not renames:
             return True
 
         if not config.is_input_configured:
@@ -1310,9 +1335,23 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
                 written_ids, [int(row.get("command_id") or 0) & 0xFF for row in entries], dev_lo,
             )
             return False
+        # The label as the page carries it: cut to the slot, and to ASCII on an X1.
+        sent = parse_inputs_burst([page], hub_version=self.hub_version).entries
+        rows = (written or {}).get("entries")
+        read_back = [
+            str(row.get("name") or "") for row in (rows if isinstance(rows, list) else []) if isinstance(row, Mapping)
+        ]
+        for position in renames:
+            label = read_back[position - 1]
+            if label != sent[position - 1].label:
+                self._log.warning(
+                    "[ACTIVITY_SYNC] inputs_write: input %d reads back as %r, expected %r (dev=0x%02X)",
+                    position, label, sent[position - 1].label, dev_lo,
+                )
+                return False
         self.state.device_input_records[dev_lo] = dict(written)
-        self._log.info("[ACTIVITY_SYNC] inputs_write dev=0x%02X: %d input(s) added, %d on the page",
-                       dev_lo, len(added), len(entries))
+        self._log.info("[ACTIVITY_SYNC] inputs_write dev=0x%02X: %d input(s) added, %d renamed, %d on the page",
+                       dev_lo, len(added), len(renames), len(entries))
         return True
 
     def _sync_step_command_rename(self, payload: Mapping[str, Any]) -> bool:

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import custom_components.sofabaton_x1s.lib.proxy_activity_sync as pas
+from custom_components.sofabaton_x1s.lib.activity_sync import input_list_edit
 from custom_components.sofabaton_x1s.lib.device_create import FAMILY_DEVICE_UPDATE, FAMILY_INPUTS
 from custom_components.sofabaton_x1s.lib.devices import DeviceConfig, build_device_create_payload, parse_device_record
 from custom_components.sofabaton_x1s.lib.inputs import parse_inputs_burst
@@ -155,6 +156,80 @@ def test_configured_device_without_a_page_gets_its_first_entry(monkeypatch):
     cached = parse_device_record(bytes(proxy.cached["raw_body"]), hub_version="X1S", entity_kind="device")
     assert cached.input_mode == 2
     assert [row["command_id"] for row in proxy.state.device_input_records[DEVICE_ID]["entries"]] == [7]
+
+
+def _rename(position: int, command_id: int, name: str) -> dict:
+    return {"position": position, "command_id": command_id, "name": name}
+
+
+@pytest.mark.parametrize("hub_version", ["X1", "X1S", "X2"])
+def test_a_rename_is_written_in_place_with_an_append(monkeypatch, hub_version):
+    live = _record([_entry(3, 5, "HDMI 1"), _entry(4, 1, "HDMI 2")], control="01 02 03")
+    proxy = InputsProxy(hub_version=hub_version, input_mode=1, live=live)
+    _install(monkeypatch, proxy)
+
+    ok = proxy._sync_step_inputs_write({
+        "device_id": DEVICE_ID,
+        # Input 2's label only differs from the hub's: not an edit.
+        "entries": [_entry(3, 5, "Console"), _entry(4, 1, "stale label"), _entry(9, 3, "Tuner")],
+        "renames": [_rename(1, 3, "Console")],
+    })
+
+    assert ok is True
+    assert [step.family for step in proxy.written] == [FAMILY_INPUTS]
+    page = parse_inputs_burst([proxy.written[0].payload], hub_version=hub_version)
+    assert [(e.key_id, e.fid, e.label) for e in page.entries] == [
+        (3, 20003, "Console"), (4, 20004, "HDMI 2"), (9, 20009, "Tuner"),
+    ]
+    if hub_version != "X1":                                               # the X1 row has no ordinal byte
+        assert [e.ordinal for e in page.entries] == [5, 1, 6]
+    assert page.control_keys.input_list == bytes.fromhex("010203").ljust(9, bytes(1))
+
+
+def test_a_label_longer_than_its_slot_reads_back_cut(monkeypatch):
+    proxy = InputsProxy(hub_version="X1", input_mode=1, live=_record([_entry(3, 1, "HDMI 1")]))
+    _install(monkeypatch, proxy)
+    name = "A name longer than twenty characters"
+    assert proxy._sync_step_inputs_write({
+        "device_id": DEVICE_ID, "entries": [_entry(3, 1, name)], "renames": [_rename(1, 3, name)],
+    }) is True
+    assert proxy.live["entries"][0]["name"] == name[:20].strip()
+
+
+def test_a_rename_the_hub_does_not_carry_fails(monkeypatch):
+    renamed = {
+        "device_id": DEVICE_ID, "entries": [_entry(3, 1, "Console")], "renames": [_rename(1, 3, "Console")],
+    }
+    # The hub's list is no longer the one the edit was made on (another input, or one more): nothing is written.
+    for entries in ([_entry(4, 1, "HDMI 2")], [_entry(3, 1, "HDMI 1"), _entry(4, 2, "HDMI 2")], []):
+        proxy = InputsProxy(hub_version="X1S", input_mode=1, live=_record(entries))
+        _install(monkeypatch, proxy)
+        assert proxy._sync_step_inputs_write(renamed) is False and proxy.written == []
+
+    # The hub acks the page but keeps the old label.
+    proxy = InputsProxy(hub_version="X1S", input_mode=1, live=_record([_entry(3, 1, "HDMI 1")]))
+    proxy.read_back = _record([_entry(3, 1, "HDMI 1")])
+    _install(monkeypatch, proxy)
+    assert proxy._sync_step_inputs_write(renamed) is False
+    assert DEVICE_ID not in proxy.state.device_input_records
+
+
+@pytest.mark.parametrize(("edit", "renames", "repositions"), [
+    ([(3, "HDMI 1"), (4, "HDMI 2")], [], False),
+    ([(3, "HDMI 1"), (4, "HDMI 2"), (9, "Tuner")], [], False),
+    ([(3, "Console"), (4, "HDMI 2")], [_rename(1, 3, "Console")], False),
+    ([(3, ""), (4, "HDMI 2")], [], False),                               # a blank name is not a rename
+    ([(4, "HDMI 2"), (3, "HDMI 1")], [], True),
+    ([(4, "HDMI 2")], [], True),
+    ([(3, "HDMI 1"), (9, "Tuner")], [], True),                           # another command for input 2
+    ([(3, "HDMI 1"), (9, "Tuner"), (4, "HDMI 2")], [], True),            # one inserted before it
+    ([(4, "HDMI 2"), (9, "Tuner")], [], True),                           # input 1 removed, another added
+    ([], [], True),
+])
+def test_what_an_input_list_edit_changes(edit, renames, repositions):
+    base = [_entry(3, 1, "HDMI 1"), _entry(4, 2, "HDMI 2")]
+    found = input_list_edit(base, [_entry(c, i, n) for i, (c, n) in enumerate(edit, start=1)])
+    assert (list(found.renames), found.repositions) == (renames, repositions)
 
 
 def test_a_removal_or_reorder_is_left_alone(monkeypatch):

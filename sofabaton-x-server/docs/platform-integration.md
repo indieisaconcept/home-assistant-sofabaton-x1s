@@ -388,7 +388,8 @@ switches to when the activity starts adds an entry to that device's
 list inside the activity body (`{...activity, "devices": [device, ...]}`).
 The server applies them with the activity in one job. Only a device's
 input record, idle behaviour and command names may differ; any other
-device change is `422 out_of_scope`. Input writes append new entries and
+device change is `422 out_of_scope`. Input writes append new entries,
+rename an entry in place, and
 enable inputs when needed; removal/reordering of existing entries is not
 applied, even when a job succeeds. Activities address inputs by position.
 

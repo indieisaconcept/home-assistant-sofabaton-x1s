@@ -476,7 +476,7 @@ input records) with the same bundle-pair contract. To delete command rows,
 pass `allow_command_removal=True` to **both** `build_device_sync_plan` and
 `sync_device`; the default refuses removals. The hub cascades references to
 the removed commands and the library rewrites the device display order.
-Input writes append new entries and enable inputs when necessary. Removing
+Input writes append new entries, rename an entry in place, and enable inputs when necessary. Removing
 or reordering existing input entries is not applied, even if the sync reports
 success, because activities address inputs by position.
 
