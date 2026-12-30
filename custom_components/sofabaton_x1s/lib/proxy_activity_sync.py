@@ -1304,9 +1304,16 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         record = dict(live or {})
         next_ordinal = max((int(row.get("input_index", 0) or 0) for row in live_entries), default=0)
         entries = list(live_entries)
+        # The command's own code, as the vendor app writes it; without one cached, the page gets the synthetic code.
+        codes = (getattr(self.state, "command_metadata", None) or {}).get(dev_lo) or {}
         for row in added:
             next_ordinal += 1
-            entries.append({**row, "input_index": next_ordinal})
+            code = (codes.get(int(row.get("command_id") or 0) & 0xFF) or {}).get("button_code")
+            entries.append({
+                **row,
+                "input_index": next_ordinal,
+                **({"fid": code} if isinstance(code, int) and code > 0 and not row.get("fid") else {}),
+            })
         record["entries"] = entries
         page, count = self._restore_input_payload(
             device_id=dev_lo,

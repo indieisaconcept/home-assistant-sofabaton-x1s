@@ -166,6 +166,21 @@ def test_a_device_set_not_to_switch_is_made_direct_by_its_first_input(monkeypatc
     assert [row["command_id"] for row in proxy.state.device_input_records[DEVICE_ID]["entries"]] == [78, 85, 86, 87]
 
 
+def test_a_new_entry_carries_its_commands_own_code(monkeypatch):
+    """As the vendor app writes it; the synthetic code only when the command's isn't cached."""
+
+    proxy = InputsProxy(hub_version="X2", input_mode=1, live=_record([_entry(3, 1, "HDMI 1")]))
+    proxy.state.command_metadata = {DEVICE_ID: {4: {"button_code": 12789, "library_type": 13}}}
+    _install(monkeypatch, proxy)
+
+    new = [{"command_id": 4, "input_index": 2, "name": "HDMI 2"}, {"command_id": 5, "input_index": 3, "name": "HDMI 3"}]
+    ok = proxy._sync_step_inputs_write({"device_id": DEVICE_ID, "entries": [_entry(3, 1, "HDMI 1"), *new]})
+
+    assert ok is True
+    page = parse_inputs_burst([proxy.written[0].payload], hub_version="X2")
+    assert [(e.key_id, e.fid) for e in page.entries] == [(3, 20003), (4, 12789), (5, 0x4E20 + 5)]
+
+
 @pytest.mark.parametrize("input_mode", [2, 3])
 def test_a_device_with_a_list_keeps_its_own_input_style(monkeypatch, input_mode):
     proxy = InputsProxy(hub_version="X2", input_mode=input_mode, live=_record([_entry(7, 1, "yellow")]))
