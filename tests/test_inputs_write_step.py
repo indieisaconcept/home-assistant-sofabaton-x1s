@@ -140,22 +140,41 @@ def test_append_to_a_trimmed_list_keeps_the_hubs_order(monkeypatch):
     assert [(e.key_id, e.ordinal) for e in page.entries] == [(34, 5), (41, 1), (42, 13), (60, 14)]
 
 
-def test_configured_device_without_a_page_gets_its_first_entry(monkeypatch):
-    """A source-list device (``input_mode`` 2) nobody gave a source holds no page: the hub answers 0x07."""
+@pytest.mark.parametrize("hub_version", ["X1", "X1S", "X2"])
+@pytest.mark.parametrize("page", ["absent", "empty"])
+def test_a_device_set_not_to_switch_is_made_direct_by_its_first_input(monkeypatch, hub_version, page):
+    """``input_mode`` 2 is "No need to switch input": the hub answers 0x07, or an empty page (``source_id_byte`` 0)."""
 
-    proxy = InputsProxy(hub_version="X1S", input_mode=2, live=None)
-    proxy.absent = True
+    proxy = InputsProxy(hub_version=hub_version, input_mode=2, live=_record([]) if page == "empty" else None)
+    proxy.absent = page == "absent"
     _install(monkeypatch, proxy)
 
-    ok = proxy._sync_step_inputs_write({"device_id": DEVICE_ID, "entries": [_entry(7, 1, "yellow")]})
+    entries = [_entry(78, 1, "Google TV"), _entry(85, 2, "PS5"), _entry(86, 3, "Switch"), _entry(87, 4, "Ayn Thor")]
+    ok = proxy._sync_step_inputs_write({"device_id": DEVICE_ID, "entries": entries})
 
     assert ok is True
-    assert [step.family for step in proxy.written] == [FAMILY_INPUTS]      # the input style is the device's own
-    page = parse_inputs_burst([proxy.written[0].payload], hub_version="X1S")
-    assert [(e.key_id, e.ordinal, e.label) for e in page.entries] == [(7, 1, "yellow")]
-    cached = parse_device_record(bytes(proxy.cached["raw_body"]), hub_version="X1S", entity_kind="device")
-    assert cached.input_mode == 2
-    assert [row["command_id"] for row in proxy.state.device_input_records[DEVICE_ID]["entries"]] == [7]
+    assert [step.family for step in proxy.written] == [FAMILY_DEVICE_UPDATE, FAMILY_INPUTS]
+    head = parse_device_record(bytes(proxy.written[0].payload[3:]), hub_version=hub_version, entity_kind="device")
+    assert (head.input_mode, head.input_flag, head.name, head.brand) == (1, 1, "TV", "Sony")
+    written = parse_inputs_burst([proxy.written[1].payload], hub_version=hub_version)
+    assert written.source_id_byte == 1
+    assert [(e.key_id, e.label) for e in written.entries] == [
+        (78, "Google TV"), (85, "PS5"), (86, "Switch"), (87, "Ayn Thor"),
+    ]
+    cached = parse_device_record(bytes(proxy.cached["raw_body"]), hub_version=hub_version, entity_kind="device")
+    assert cached.input_mode == 1
+    assert [row["command_id"] for row in proxy.state.device_input_records[DEVICE_ID]["entries"]] == [78, 85, 86, 87]
+
+
+@pytest.mark.parametrize("input_mode", [2, 3])
+def test_a_device_with_a_list_keeps_its_own_input_style(monkeypatch, input_mode):
+    proxy = InputsProxy(hub_version="X2", input_mode=input_mode, live=_record([_entry(7, 1, "yellow")]))
+    _install(monkeypatch, proxy)
+
+    ok = proxy._sync_step_inputs_write({"device_id": DEVICE_ID, "entries": [_entry(7, 1, "yellow"), _entry(8, 2, "red")]})
+
+    assert ok is True
+    assert [step.family for step in proxy.written] == [FAMILY_INPUTS]
 
 
 def _rename(position: int, command_id: int, name: str) -> dict:

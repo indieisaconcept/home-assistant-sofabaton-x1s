@@ -1189,7 +1189,10 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         1. a device that was never configured for inputs (``input_mode``
            0: the hub rejects every inputs request for it) gets its head
            record rewritten with ``input_mode`` 1 (direct inputs), the same
-           record write a rename uses;
+           record write a rename uses. So does one set to "No need to switch
+           input" (``input_mode`` 2) that holds no entries: its first input
+           asks for switching, and the hub leaves a mode 2 device's input
+           alone whatever its page lists;
         2. the hub's own record is read and the new entries are appended to
            it, so the control-key and favorite rows and every existing
            entry are written back as the hub holds them, but for the rows
@@ -1272,9 +1275,11 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
         if not added and not renames:
             return True
 
-        if not config.is_input_configured:
+        first_input = not live_entries and config.input_mode in (0, 2)
+        if first_input:
             try:
-                configured = replace(config, input_mode=1, device_id=dev_lo)
+                # As the vendor app leaves a direct device's head: the flag shows its list to activities.
+                configured = replace(config, input_mode=1, input_flag=1, device_id=dev_lo)
                 body = build_device_create_payload(configured, hub_version=self.hub_version)
             except (ValueError, TypeError):
                 self._log.exception("[ACTIVITY_SYNC] inputs_write: could not rebuild record dev=0x%02X", dev_lo)
@@ -1293,6 +1298,7 @@ class ActivitySyncMixin(_ProxyHost if TYPE_CHECKING else object):
             if isinstance(device, dict):
                 device["raw_body"] = body[3:]
                 device["input_mode"] = 1
+                device["input_flag"] = 1
                 device["inputs_configured"] = True
 
         record = dict(live or {})
